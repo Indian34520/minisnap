@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>MiniSnap — Inbox & Senden</title>
+<style>
+  :root { --accent:#2b6; --blue:#59f; }
+  body { font-family: system-ui, Arial; margin:0; background:#f4f6fb; color:#122; }
+  header { display:flex; justify-content:space-between; align-items:center; padding:12px 18px; background:white; box-shadow:0 1px 4px rgba(0,0,0,0.06); }
+  header .left { display:flex; gap:12px; align-items:center; }
+  header h1 { font-size:18px; margin:0; }
+  header .user { font-weight:700; color:#345; }
+  header button { padding:8px 10px; border-radius:8px; border:none; background:var(--blue); color:white; cursor:pointer; }
+  main { display:flex; gap:18px; padding:18px; }
+  #left, #right { background:white; padding:12px; border-radius:12px; box-shadow:0 2px 8px rgba(0,0,0,0.03); }
+  #left { flex:1; min-width:320px; }
+  #right { flex:1; min-width:320px; max-width:520px; }
+  video, canvas { width:100%; border-radius:10px; background:#000; display:block; }
+  .controls { margin-top:10px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  select, input[type=text] { padding:8px; border-radius:8px; border:1px solid #ddd; }
+  button.btn { padding:8px 12px; border-radius:8px; border:none; cursor:pointer; background:var(--accent); color:#013; font-weight:700; }
+  .snap-item { display:flex; gap:10px; align-items:center; border:1px solid #eee; padding:8px; border-radius:8px; margin-bottom:8px; background:#fff; }
+  .thumb { width:80px; height:60px; object-fit:cover; border-radius:6px; }
+  .open { padding:6px 8px; background:var(--blue); color:white; border-radius:6px; cursor:pointer; border:none; }
+  #sendModal, #viewer, #replyModal { position: fixed; inset:0; display:none; align-items:center; justify-content:center; background:rgba(0,0,0,0.6); z-index:40; }
+  .modalCard { background:white; padding:14px; border-radius:12px; width:90%; max-width:520px; }
+  #sendList { max-height:240px; overflow:auto; margin:8px 0; }
+  .recipient { display:flex; align-items:center; gap:8px; padding:6px 4px; }
+  #viewer img { max-width:90vw; max-height:70vh; border-radius:10px; display:block; }
+  #timer { color:white; font-weight:700; margin-top:10px; text-align:center; font-size:20px; }
+  .small { font-size:13px; color:#666; }
+</style>
+</head>
+<body>
+<header>
+  <div class="left">
+    <h1>MiniSnap</h1>
+    <div class="small">— Senden & Empfangen</div>
+  </div>
+  <div>
+    <span class="user" id="userLabel">👋 Gast</span>
+    <button id="logoutBtn">Abmelden</button>
+  </div>
+</header>
+<main>
+  <section id="left">
+    <h2>📸 Kamera</h2>
+    <video id="cam" autoplay playsinline></video>
+    <div class="controls">
+      <select id="filterSelect">
+        <option value="none">Kein Filter</option>
+        <option value="red">🔴 Rot</option>
+        <option value="blue">🔵 Blau</option>
+        <option value="yellow">🟡 Gelb</option>
+        <option value="text">📝 Text</option>
+      </select>
+      <input id="textInput" type="text" placeholder="Text für Text-Filter (falls gewählt)" style="display:none;" />
+      <button id="snapBtn" class="btn">Foto machen</button>
+    </div>
+    <canvas id="photo" style="display:none;"></canvas>
+  </section>
+  <section id="right">
+    <h2>📥 Deine Inbox</h2>
+    <div id="inbox" style="min-height:200px"></div>
+    <p class="small">Snaps werden nach dem Öffnen automatisch gelöscht. Du kannst auf einen Snap antworten.</p>
+  </section>
+</main>
+<!-- Send Modal -->
+<div id="sendModal">
+  <div class="modalCard">
+    <h3>Wähle Empfänger</h3>
+    <div id="sendPreview" style="margin-bottom:8px;"></div>
+    <div id="sendList"></div>
+    <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:8px;">
+      <button id="cancelSend" class="btn" style="background:#ddd">Abbrechen</button>
+      <button id="confirmSend" class="btn">Senden</button>
+    </div>
+  </div>
+</div>
+<!-- Viewer -->
+<div id="viewer">
+  <div style="text-align:center;">
+    <img id="viewImg" alt="snap" />
+    <div id="timer">3</div>
+    <div style="margin-top:8px; display:flex; gap:8px; justify-content:center;">
+      <button id="replyBtn" class="btn" style="background:#ffb74d; color:#150">Antworten</button>
+      <button id="closeBtn" class="btn" style="background:#ddd">Schließen</button>
+    </div>
+  </div>
+</div>
+<!-- Reply Modal (use camera again) -->
+<div id="replyModal">
+  <div class="modalCard">
+    <h3>Antworten an <span id="replyToLabel"></span></h3>
+    <video id="replyCam" autoplay playsinline style="width:100%; border-radius:8px; background:#000"></video>
+    <div style="margin-top:8px; display:flex; gap:8px; justify-content:flex-end;">
+      <button id="cancelReply" class="btn" style="background:#ddd">Abbrechen</button>
+      <button id="sendReply" class="btn">Foto senden</button>
+    </div>
+  </div>
+</div>
+<script>
+(() => {
+  // --- config: accounts (must match login.html accounts) ---
+  const ACCOUNTS = ["LijoDEV","EliasVD","Fred","Vale"];
+  // storage keys
+  const INBOX_KEY = "mini_snap_inboxes";
+  const LOGGED_KEY = "loggedInUser";
+  // DOM
+  const cam = document.getElementById('cam');
+  const snapBtn = document.getElementById('snapBtn');
+  const canvas = document.getElementById('photo');
+  const filterSelect = document.getElementById('filterSelect');
+  const textInput = document.getElementById('textInput');
+  const inboxEl = document.getElementById('inbox');
+  const userLabel = document.getElementById('userLabel');
+  const logoutBtn = document.getElementById('logoutBtn');
+  const sendModal = document.getElementById('sendModal');
+  const sendList = document.getElementById('sendList');
+  const sendPreview = document.getElementById('sendPreview');
+  const cancelSend = document.getElementById('cancelSend');
+  const confirmSend = document.getElementById('confirmSend');
+  const viewer = document.getElementById('viewer');
+  const viewImg = document.getElementById('viewImg');
+  const timerEl = document.getElementById('timer');
+  const replyBtn = document.getElementById('replyBtn');
+  const closeBtn = document.getElementById('closeBtn');
+  const replyModal = document.getElementById('replyModal');
+  const replyCam = document.getElementById('replyCam');
+  const replyToLabel = document.getElementById('replyToLabel');
+  const cancelReply = document.getElementById('cancelReply');
+  const sendReply = document.getElementById('sendReply');
+  // state
+  let logged = localStorage.getItem(LOGGED_KEY);
+  if (!logged) {
+    // not logged in -> go to login
+    window.location.href = "login.html";
+    return;
+  }
+  userLabel.textContent = `👋 ${logged}`;
+  // initialize inbox storage if not present
+  function loadInboxes() {
+    const raw = localStorage.getItem(INBOX_KEY);
+    if (!raw) {
+      const obj = {};
+      ACCOUNTS.forEach(a => obj[a] = []);
+      localStorage.setItem(INBOX_KEY, JSON.stringify(obj));
+      return obj;
+    }
+    try { return JSON.parse(raw); } catch(e) { // fix if corrupted
+      const obj = {}; ACCOUNTS.forEach(a => obj[a] = []); localStorage.setItem(INBOX_KEY, JSON.stringify(obj)); return obj;
+    }
+  }
+  function saveInboxes(obj) { localStorage.setItem(INBOX_KEY, JSON.stringify(obj)); }
+  let inboxes = loadInboxes();
+  // camera start
+  async function startCam(videoEl) {
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({video:true, audio:false});
+      videoEl.srcObject = s;
+      return s;
+    } catch(e) {
+      alert("Kamera nicht verfügbar. Erlaube den Zugriff und versuche es erneut.");
+      throw e;
+    }
+  }
+  startCam(cam).catch(()=>{});
+  // reply camera will be started when reply modal opens
+  let replyStream = null;
+  // filters UI
+  filterSelect.onchange = () => {
+    textInput.style.display = filterSelect.value === 'text' ? 'inline-block' : 'none';
+  };
+  // helper: create thumbnail preview
+  function dataUrlFromCanvas(cnv) { return cnv.toDataURL('image/jpeg', 0.9); }
+  // take photo helper
+  function takePhotoFrom(videoEl, applyFilter=true) {
+    const w = videoEl.videoWidth || 640;
+    const h = videoEl.videoHeight || 480;
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(videoEl, 0, 0, w, h);
+    const filter = filterSelect.value;
+    if (applyFilter && filter !== 'none') {
+      applyFilterToContext(ctx, w, h, filter);
+    }
+    return dataUrlFromCanvas(canvas);
+  }
+  function applyFilterToContext(ctx, w, h, filter) {
+    if (filter === 'text') {
+      const txt = (textInput.value || '✨ MiniSnap!').slice(0,40);
+      ctx.font = `${Math.floor(h/15)}px Comic Sans MS, Arial`;
+      ctx.fillStyle = 'yellow';
+      ctx.fillText(txt, 20, h - 30);
+      return;
+    }
+    ctx.fillStyle = filter;
+    ctx.globalAlpha = 0.25;
+    ctx.fillRect(0,0,w,h);
+    ctx.globalAlpha = 1;
+  }
+  // send flow: after taking photo open send modal
+  snapBtn.onclick = () => {
+    const w = cam.videoWidth;
+    const h = cam.videoHeight;
+    if (!w || !h) { alert("Warte kurz bis die Kamera bereit ist."); return; }
+    // take photo with selected filter
+    const img = takePhotoFrom(cam, true);
+    // show preview
+    sendPreview.innerHTML = `<img src="${img}" style="width:120px; border-radius:8px;">`;
+    // populate recipients (checkboxes), exclude self
+    sendList.innerHTML = "";
+    ACCOUNTS.forEach(account => {
+      if (account === logged) return; // can't send to self
+      const div = document.createElement('label');
+      div.className = 'recipient';
+      div.innerHTML = `<input type="checkbox" value="${account}"> <span style="font-weight:700">${account}</span>`;
+      sendList.appendChild(div);
+    });
+    // store the image temporarily on the modal
+    sendModal.dataset.img = img;
+    sendModal.style.display = 'flex';
+  };
+  cancelSend.onclick = () => { sendModal.style.display = 'none'; sendModal.dataset.img = ''; };
+  confirmSend.onclick = () => {
+    const img = sendModal.dataset.img;
+    if (!img) return;
+    const checkboxes = Array.from(sendList.querySelectorAll('input[type=checkbox]'));
+    const selected = checkboxes.filter(c => c.checked).map(c => c.value);
+    if (selected.length === 0) { alert("Wähle mindestens einen Empfänger."); return; }
+    // add snap to each recipient inbox
+    const id = Date.now() + "-" + Math.floor(Math.random()*10000);
+    const snap = { id, from: logged, img, time: new Date().toISOString() };
+    selected.forEach(rec => {
+      inboxes[rec] = inboxes[rec] || [];
+      inboxes[rec].push(snap);
+    });
+    saveInboxes(inboxes);
+    sendModal.style.display = 'none';
+    sendModal.dataset.img = '';
+    renderInbox();
+    alert("Snap gesendet ✔️");
+  };
+  // render inbox for current user
+  function renderInbox() {
+    inboxEl.innerHTML = '';
+    const arr = inboxes[logged] || [];
+    if (arr.length === 0) {
+      inboxEl.innerHTML = '<div class="small">Keine Snaps — sende einen an deine Freunde!</div>';
+      return;
+    }
+    // show newest first
+    arr.slice().reverse().forEach(snap => {
+      const div = document.createElement('div');
+      div.className = 'snap-item';
+      const img = document.createElement('img'); img.src = snap.img; img.className = 'thumb';
+      const meta = document.createElement('div'); meta.style.flex = '1';
+      const time = new Date(snap.time).toLocaleString();
+      meta.innerHTML = `<div><strong>Von ${snap.from}</strong></div><div class="small">${time}</div>`;
+      const open = document.createElement('button'); open.className='open'; open.textContent='Öffnen';
+      open.onclick = () => openSnapById(snap.id);
+      div.appendChild(img); div.appendChild(meta); div.appendChild(open);
+      inboxEl.appendChild(div);
+    });
+  }
+  // open snap by id (find index)
+  function openSnapById(id) {
+    const arr = inboxes[logged] || [];
+    const idx = arr.findIndex(s => s.id === id);
+    if (idx === -1) return;
+    const snap = arr[idx];
+    viewImg.src = snap.img;
+    viewer.style.display = 'flex';
+    let t = 3;
+    timerEl.textContent = t;
+    // store id of currently opened snap for reply/close
+    viewer.dataset.currentSnapId = id;
+    // countdown
+    const interval = setInterval(() => {
+      t--; timerEl.textContent = t;
+      if (t <= 0) {
+        clearInterval(interval);
+        viewer.style.display = 'none';
+        // remove snap from inbox permanently
+        const i2 = (inboxes[logged] || []).findIndex(s => s.id === id);
+        if (i2 !== -1) {
+          inboxes[logged].splice(i2,1);
+          saveInboxes(inboxes);
+          renderInbox();
+        }
+      }
+    },1000);
+  }
+  // close without waiting (but still count as seen -> delete)
+  closeBtn.onclick = () => {
+    const id = viewer.dataset.currentSnapId;
+    viewer.style.display = 'none';
+    if (id) {
+      const i2 = (inboxes[logged] || []).findIndex(s => s.id === id);
+      if (i2 !== -1) { inboxes[logged].splice(i2,1); saveInboxes(inboxes); renderInbox(); }
+    }
+  };
+  // reply flow: start reply camera and show modal to send to original sender
+  replyBtn.onclick = async () => {
+    const id = viewer.dataset.currentSnapId;
+    if (!id) return;
+    const arr = inboxes[logged] || [];
+    const snap = arr.find(s=>s.id===id);
+    if (!snap) return alert("Snap nicht gefunden.");
+    const to = snap.from;
+    replyToLabel.textContent = to;
+    replyModal.dataset.to = to;
+    replyModal.style.display = 'flex';
+    // start reply camera
+    try {
+      replyStream = await startCam(replyCam);
+    } catch(e) {
+      replyModal.style.display = 'none';
+      return;
+    }
+  };
+  cancelReply.onclick = () => {
+    replyModal.style.display = 'none';
+    // stop reply camera
+    if (replyStream) {
+      replyStream.getTracks().forEach(t => t.stop());
+      replyStream = null;
+      replyCam.srcObject = null;
+    }
+  };
+  sendReply.onclick = () => {
+    const to = replyModal.dataset.to;
+    if (!to) return;
+    // take photo from replyCam (without filter UI for now)
+    const w = replyCam.videoWidth || 640;
+    const h = replyCam.videoHeight || 480;
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(replyCam, 0, 0, w, h);
+    // put a small "reply" mark
+    ctx.font = `${Math.floor(h/18)}px Arial`;
+    ctx.fillStyle = 'white';
+    ctx.fillText('Reply', 20, 40);
+    const img = dataUrlFromCanvas(canvas);
+    // send to 'to'
+    const id2 = Date.now() + "-" + Math.floor(Math.random()*10000);
+    const snap = { id: id2, from: logged, img, time: new Date().toISOString() };
+    inboxes[to] = inboxes[to] || [];
+    inboxes[to].push(snap);
+    saveInboxes(inboxes);
+    // cleanup UI
+    replyModal.style.display = 'none';
+    if (replyStream) { replyStream.getTracks().forEach(t => t.stop()); replyStream = null; replyCam.srcObject = null; }
+    alert('Antwort gesendet ✔️');
+  };
+  // logout
+  logoutBtn.onclick = () => {
+    localStorage.removeItem(LOGGED_KEY);
+    window.location.href = "login.html";
+  };
+  // initial render
+  renderInbox();
+  // also refresh inbox when storage changes (if multiple windows)
+  window.addEventListener('storage', () => { inboxes = loadInboxes(); renderInbox(); });
+})();
+</script>
+</body>
+</html>
